@@ -5685,7 +5685,69 @@ and non-UI parsing functions.
   }
 }
 """
-        st.html(f"<style>:root {{{variables}; color-scheme: {color_scheme};}}{prefs.stylesheet()}{review_css}</style>")
+        desktop_css = """/* Center the actual reading container regardless of Streamlit's flex alignment. */
+[data-testid="stMain"] .block-container {
+  width:100%!important;max-width:50rem!important;margin-inline:auto!important;box-sizing:border-box;
+}
+[data-testid="stMain"] .block-container:has(.st-key-reader_body) {
+  max-width:var(--reader-width,50rem)!important;
+}
+[data-testid="stBottomBlockContainer"] {width:100%!important;margin-inline:auto!important;box-sizing:border-box;}
+/* Keep the Install action discoverable, with a compact icon on phones. */
+.st-key-app_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.st-key-header_install) {
+  flex:0 0 7.45rem!important;min-width:0!important;
+}
+.st-key-header_install button {white-space:nowrap!important;}
+.st-key-header_install button p {font-size:.81rem!important;}
+.st-key-reader_toolbar [data-testid="stHorizontalBlock"]:has(.st-key-reader_sidebar_toggle) {gap:.5rem!important;}
+.st-key-reader_toolbar [data-testid="stColumn"]:has(.st-key-reader_sidebar_toggle) {flex:0 0 9rem!important;min-width:0!important;}
+.st-key-reader_toolbar [data-testid="stColumn"]:has(.st-key-reader_testament) {flex:1 1 0!important;min-width:0!important;}
+.st-key-reader_sidebar_toggle button {min-height:44px!important;}
+.st-key-reader_study_rail {
+  background:var(--surface);border:1px solid var(--line);border-radius:1rem;padding:1.05rem;
+  color:var(--ink);min-width:0;overflow-wrap:anywhere;
+}
+.rail-heading {font:600 1.25rem/1.25 var(--serif);color:var(--ink);margin:0;}
+.rail-book {font:650 .74rem/1.4 var(--sans);color:var(--accent);letter-spacing:.025em;margin:0 0 .35rem;}
+.rail-context h3 {font:500 1.3rem/1.25 var(--serif);color:var(--ink);margin:0 0 .55rem;}
+.rail-context p {font:400 .88rem/1.6 var(--sans);color:var(--muted);margin:0;}
+.rail-divider {height:1px;background:var(--line);margin:.25rem 0;}
+.st-key-install_link a {overflow-wrap:anywhere;word-break:break-word;}
+.st-key-reader_study_rail [data-testid^="stBaseButton"] {text-align:left;}
+@media (min-width:1100px) {
+  [data-testid="stMain"] .block-container:has(.st-key-reader_workspace) {
+    max-width:min(calc(var(--reader-width,50rem) + 20rem),86rem)!important;
+  }
+  .st-key-reader_workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-reader_study_rail) {
+    gap:1.4rem!important;align-items:flex-start!important;
+  }
+  .st-key-reader_workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-reader_study_rail) > [data-testid="stColumn"]:has(.st-key-reader_study_rail) {
+    flex:0 0 18.4rem!important;min-width:0!important;position:sticky!important;top:.75rem;
+    max-height:calc(100dvh - 10rem);overflow-y:auto;align-self:flex-start!important;
+  }
+  .st-key-reader_workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-reader_study_rail) > [data-testid="stColumn"]:not(:has(.st-key-reader_study_rail)) {
+    flex:1 1 0!important;min-width:0!important;
+  }
+}
+@media (max-width:1099px) {
+  /* A sidebar opened on desktop does not add clutter when resized to mobile. */
+  .st-key-reader_toolbar [data-testid="stColumn"]:has(.st-key-reader_sidebar_toggle),
+  .st-key-reader_workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-reader_study_rail) > [data-testid="stColumn"]:has(.st-key-reader_study_rail) {display:none!important;}
+  .st-key-reader_workspace [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-reader_study_rail) > [data-testid="stColumn"]:not(:has(.st-key-reader_study_rail)) {
+    flex:1 1 100%!important;width:100%!important;min-width:0!important;
+  }
+}
+@media (max-width:640px) {
+  .st-key-app_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.st-key-header_install) {flex:0 0 2.65rem!important;}
+  .st-key-header_install button p {position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%);white-space:nowrap!important;}
+}
+@media (max-width:360px) {
+  .st-key-app_header [data-testid="stHorizontalBlock"] > [data-testid="stColumn"]:has(.st-key-header_install) {flex:0 0 2.5rem!important;}
+  .brand {gap:.3rem;}
+  .brand-name {font-size:.91rem;white-space:normal;}
+}
+"""
+        st.html(f"<style>:root {{{variables}; color-scheme: {color_scheme};}}{prefs.stylesheet()}{review_css}{desktop_css}</style>")
 
 
     def page_heading(title, description=None, kicker=None):
@@ -5734,13 +5796,41 @@ and non-UI parsing functions.
             st.rerun()
 
 
+    @st.dialog("Install Bible Study", width="small")
+    def install_app():
+        st.caption("Add a shortcut to your device. Bible Study still needs an internet connection.")
+        platform = st.segmented_control("Device", ["Android", "iPhone", "Computer"],
+            default="Android", key="install_device", required=True, width="stretch", wrap=False)
+        if platform == "iPhone":
+            st.markdown("1. Open Bible Study in **Safari**.\n"
+                        "2. Tap **Share** (or open the page menu, then Share).\n"
+                        "3. Choose **Add to Home Screen**.\n"
+                        "4. Enable **Open as Web App**, if shown, and tap **Add**.")
+        elif platform == "Computer":
+            st.markdown("1. Open Bible Study in **Chrome**.\n"
+                        "2. Open the browser's three-dot menu.\n"
+                        "3. Choose **Cast, save, and share → Install page as app** (if available).\n"
+                        "4. Confirm the installation, or bookmark the site if the option is unavailable.")
+        else:
+            st.markdown("1. Open Bible Study in **Chrome**.\n"
+                        "2. Tap the browser's three-dot menu.\n"
+                        "3. Choose **Add to Home screen** or **Install and create shortcut**.\n"
+                        "4. Tap **Add** or **Install** and follow the prompts.")
+        st.caption("Open this address in your browser if you are using an in-app browser:")
+        with st.container(key="install_link"):
+            st.markdown("[bible-study-by-theo.streamlit.app](https://bible-study-by-theo.streamlit.app/)")
+
+
     def render_header():
         with st.container(key="app_header"):
-            left, search, settings, theme = st.columns([5,1,1,1], vertical_alignment="center", wrap=False, gap="small")
+            left, install, search, settings, theme = st.columns([5,2,1,1,1], vertical_alignment="center", wrap=False, gap="small")
             left.html(
                 '<div class="brand"><div class="brand-icon" aria-hidden="true">B</div>'
                 '<div><div class="brand-name">Bible Study</div></div></div>'
             )
+            if install.button("Install App", key="header_install", icon=":material/install_mobile:",
+                              help="Add Bible Study to your home screen", width="stretch"):
+                install_app()
             if search.button("", key="header_search", icon=":material/search:", help="Search Scripture", width="stretch"):
                 st.session_state.active_view = "🔎 Study"
                 st.session_state.study_mode_pending = "Search"
@@ -5944,9 +6034,16 @@ and non-UI parsing functions.
         positions[testament] = dict(st.session_state.loc)
         st.session_state.testament_positions = positions
         st.session_state.reader_testament = testament
-        st.segmented_control("Testament", ["Old Testament", "New Testament"],
-            key="reader_testament", on_change=switch_testament, required=True,
-            label_visibility="collapsed", wrap=False, width="stretch")
+        with st.container(key="reader_toolbar"):
+            tabs, sidebar_toggle = st.columns([3, 1], wrap=False, vertical_alignment="center", gap="small")
+            tabs.segmented_control("Testament", ["Old Testament", "New Testament"],
+                key="reader_testament", on_change=switch_testament, required=True,
+                label_visibility="collapsed", wrap=False, width="stretch")
+            sidebar_open = st.session_state.get("reader_sidebar_open", False)
+            if sidebar_toggle.button("Hide sidebar" if sidebar_open else "Study sidebar",
+                    key="reader_sidebar_toggle", icon=":material/dock_to_right:", width="stretch"):
+                st.session_state.reader_sidebar_open = not sidebar_open
+                st.rerun()
         page_heading(f"{book} {chapter}", f"Chapter {chapter} of {CHAPTERS[book]}")
 
         reader_version = st.session_state.get("reader_version", st.session_state.version)
@@ -6078,6 +6175,61 @@ and non-UI parsing functions.
                              book, chapter, st.session_state.version)
             else:
                 st.session_state.edit_verse = None
+
+
+    def render_reader_study_rail():
+        """Context and next steps for the passage currently visible in the reader."""
+        book_index = st.session_state.loc["book"]
+        book = BOOKS[book_index][0]
+        chapter = st.session_state.loc["chapter"]
+        version = st.session_state.version
+        context_title, context_body = BOOK_CONTEXT[CODES[book_index]]
+        reference = f"{book} {chapter}" if st.session_state.full_chapter else passage_reference()
+        with st.container(key="reader_study_rail", gap="small"):
+            st.html('<h2 class="rail-heading">Study sidebar</h2>')
+            st.html(f'<div class="rail-context"><div class="rail-book">About {html.escape(book)}</div>'
+                    f'<h3>{html.escape(context_title)}</h3><p>{html.escape(context_body)}</p></div>')
+            st.html('<div class="rail-divider" role="presentation"></div>')
+            headings = fetch_titles(book_index, chapter)
+            if headings:
+                starts = sorted(headings)
+                section = st.selectbox("Chapter outline", starts,
+                    format_func=lambda n: f"{n} · {headings[n]}",
+                    key=f"rail_section_{book_index}_{chapter}_{version}")
+                if st.button("Read section", key="rail_read_section", icon=":material/menu_book:", width="stretch"):
+                    # Use the actual translation's verse numbers at the end of
+                    # the chapter, rather than assuming a fixed verse count.
+                    try:
+                        chapter_verses = fetch_verses(f"{book} {chapter}", version)
+                        last = chapter_verses[-1]["verse"]
+                        next_start = next((n for n in starts if n > section), last + 1)
+                        matching = [v["verse"] for v in chapter_verses if section <= v["verse"] < next_start]
+                    except (RuntimeError, IndexError):
+                        matching = []
+                    if matching:
+                        set_location(book, chapter, matching[0], matching[-1])
+                        st.rerun()
+                    else:
+                        st.info("This section is unavailable in the selected translation.")
+                st.html('<div class="rail-divider" role="presentation"></div>')
+            if st.button("Study this passage", key="rail_deep_study", icon=":material/school:", width="stretch"):
+                open_deep_study(reference, version)
+                st.rerun()
+            if st.button("Write a study note", key="rail_study_note", icon=":material/edit_note:", width="stretch"):
+                _modules['scholar_ui'].open_notebook(reference, version)
+                st.rerun()
+
+
+    def render_reader_workspace():
+        if not st.session_state.get("reader_sidebar_open", False):
+            render_reader()
+            return
+        with st.container(key="reader_workspace"):
+            reader, rail = st.columns([3, 1.2], gap="large", wrap=False, vertical_alignment="top")
+            with reader:
+                render_reader()
+            with rail:
+                render_reader_study_rail()
 
 
     def render_guided_study():
@@ -6830,7 +6982,7 @@ and non-UI parsing functions.
             st.success("Your existing Bible data was copied into permanent storage. Future updates will use it automatically.")
         nav = render_bottom_navigation()
         if nav == "📖 Read":
-            render_reader()
+            render_reader_workspace()
         elif nav == "🔎 Study":
             render_study()
         elif nav == "☀️ Daily":

@@ -1,0 +1,41 @@
+# Python environment, build products and tool caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.vscode/
+.idea/
+*.log
+
+# Personal data: NEVER commit real Bible Study data or backups.
+.data/
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*_backups/
+damaged-original-*/
+*.sqlite3.bak
+prayer-journal*.json
+study-notebook*.md
+
+# Credentials and local environment
+.env
+.env.*
+.streamlit/secrets.toml
+secrets.toml
+*.pem
+*.key
+
+# Windows/macOS
+Thumbs.db
+.DS_Store
+
+# word_data/strongs.sqlite3.gz is the public reference asset, not private data.

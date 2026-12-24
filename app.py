@@ -4401,7 +4401,7 @@ try {
 # NARRATION UI
 # ===========================================================================
 def _section_narration_ui(_modules, _asset_root):
-    """On-demand local Bible audio renderer using Streamlit's native audio player."""
+    """A hands-free device voice player, with the original downloadable WAV fallback."""
     import re
     import streamlit as st
     SPEEDS = _modules['narration'].SPEEDS
@@ -4410,30 +4410,221 @@ def _section_narration_ui(_modules, _asset_root):
     narration_text = _modules['narration'].narration_text
     synthesize = _modules['narration'].synthesize
 
+    # The markup and script are fixed. Scripture is passed separately as data,
+    # never interpolated into executable HTML or JavaScript. Only the passage,
+    # not any personal journal entry or note, is given to the device voice.
+    VOICE_HTML = """
+<section class="voice-player" aria-label="Scripture narration">
+  <label for="voice-choice">Voice</label>
+  <select id="voice-choice" disabled aria-label="Narration voice" title="Online voices may use your browser’s speech service."><option>Finding voices…</option></select>
+  <label for="voice-speed">Narration speed</label>
+  <select id="voice-speed" aria-label="Narration speed">
+    <option value="0.80">Slow</option><option value="0.94" selected>Normal</option><option value="1.15">Fast</option>
+  </select>
+  <div class="voice-actions">
+    <button class="voice-play" type="button" disabled>Listen</button>
+    <button class="voice-stop" type="button" disabled>Stop</button>
+  </div>
+  <p class="voice-status" aria-live="polite" role="status"></p>
+</section>
+"""
+    VOICE_CSS = """
+:host {color:var(--ink,#25362b);font-family:var(--sans,system-ui,sans-serif);display:block;}
+.voice-player {display:grid;grid-template-columns:minmax(0,1fr);gap:.45rem;}
+.voice-player label {font-size:.86rem;font-weight:500;color:var(--ink,#25362b);margin-top:.15rem;}
+.voice-player select,.voice-player button {box-sizing:border-box;min-width:0;width:100%;font:inherit;font-size:.9rem;min-height:44px;border:1px solid var(--line,#d8ddd4);border-radius:.7rem;padding:.5rem .7rem;background:var(--paper,#fffdf8);color:var(--ink,#25362b);}
+.voice-player select {text-overflow:ellipsis;}
+.voice-actions {display:grid;grid-template-columns:minmax(0,2.5fr) minmax(0,1fr);gap:.5rem;margin-top:.45rem;}
+.voice-player .voice-play {background:var(--accent,#316249);border-color:var(--accent,#316249);color:var(--on-accent,#fff);font-weight:600;}
+.voice-player button:not(:disabled) {cursor:pointer;}
+.voice-player button:disabled,.voice-player select:disabled {opacity:.55;}
+.voice-player button:focus-visible,.voice-player select:focus-visible {outline:2px solid var(--accent,#316249);outline-offset:2px;}
+.voice-status {font-size:.8rem;line-height:1.4;color:var(--muted,#5e7065);margin:0;overflow-wrap:anywhere;}
+.voice-status:empty {display:none;}
+"""
+    VOICE_JS = r"""
+export default function(component) {
+  const root = component.parentElement;
+  // One narration controller per page. Stop any previous instance even when
+  // the host reuses DOM nodes rather than unmounting the component cleanly.
+  const playerKey = Symbol.for('bible.study.device.voice.controller');
+  if (typeof window[playerKey] === 'function') window[playerKey]();
+  const voiceChoice = root.querySelector('#voice-choice');
+  const rateChoice = root.querySelector('#voice-speed');
+  const play = root.querySelector('.voice-play');
+  const stop = root.querySelector('.voice-stop');
+  const status = root.querySelector('.voice-status');
+  if (!voiceChoice || !rateChoice || !play || !stop || !status) return;
+  const synth = window.speechSynthesis;
+  const passage = Array.isArray(component.data?.verses) ? component.data.verses : [];
+  if (!synth || typeof window.SpeechSynthesisUtterance === 'undefined') {
+    voiceChoice.replaceChildren(new Option('Unavailable', ''));
+    status.textContent = 'Use Download audio on this browser.';
+    return;
+  }
+  // Keep utterances short to avoid the long-utterance limits of some mobile
+  // speech engines. Break at punctuation where possible without changing words.
+  function chunks(text) {
+    const words = String(text).trim().split(/\s+/).filter(Boolean);
+    const result = [];
+    let part = '';
+    for (const word of words) {
+      if (part && part.length + word.length + 1 > 220) {
+        result.push(part); part = '';
+      }
+      part += (part ? ' ' : '') + word;
+      if (part.length >= 75 && /[.!?;:][”"’']*$/.test(word)) {
+        result.push(part); part = '';
+      }
+    }
+    if (part) result.push(part);
+    return result;
+  }
+  const queue = passage.flatMap(v => chunks(v.text).map(text => ({number: v.number, text})));
+  let voices = [], state = 'idle', index = 0, epoch = 0;
+  let utterance = null, nextTimer = null, startTimer = null, refreshTimer = null;
+  function rank(v) {
+    const name = v.name.toLowerCase();
+    return (v.localService ? 100 : 0) + (/natural|neural|premium|enhanced/.test(name) ? 35 : 0)
+      + (/google|microsoft/.test(name) ? 10 : 0) + (v.default ? 5 : 0);
+  }
+  function refreshVoices() {
+    // Only English voices match the five bundled English editions. The browser
+    // may list both downloaded device voices and optional online voices.
+    const selected = voiceChoice.value;
+    voices = synth.getVoices().filter(v => /^en(?:[-_]|$)/i.test(v.lang));
+    voices.sort((a,b) => rank(b) - rank(a) || a.name.localeCompare(b.name));
+    voiceChoice.replaceChildren();
+    if (!voices.length) {
+      voiceChoice.append(new Option('No English voice available', ''));
+      if (state === 'idle') status.textContent = 'Try Download audio instead.';
+    } else {
+      for (const v of voices) {
+        const label = `${v.name} · ${v.lang}${v.localService ? '' : ' · Online'}`;
+        voiceChoice.append(new Option(label, v.voiceURI));
+      }
+      if (voices.some(v => v.voiceURI === selected)) voiceChoice.value = selected;
+      if (state === 'idle') status.textContent = '';
+    }
+    controls();
+  }
+  function controls() {
+    voiceChoice.disabled = !voices.length || state !== 'idle';
+    rateChoice.disabled = state !== 'idle';
+    play.disabled = !voices.length || !queue.length;
+    play.textContent = state === 'playing' ? 'Pause' : state === 'paused' ? 'Resume' : 'Listen';
+    stop.disabled = state === 'idle';
+  }
+  function clearTimers() {
+    if (nextTimer !== null) clearTimeout(nextTimer);
+    if (startTimer !== null) clearTimeout(startTimer);
+    nextTimer = null; startTimer = null;
+  }
+  function cancelOwnSpeech() {
+    // Ignore callbacks for a cancelled or replaced utterance.
+    epoch++; clearTimers();
+    if (utterance) { utterance = null; synth.cancel(); }
+  }
+  function halt(message) {
+    cancelOwnSpeech(); state = 'idle'; index = 0;
+    status.textContent = message || ''; controls();
+  }
+  function speakNext(token) {
+    if (!play.isConnected) { dispose(); return; }
+    if (state !== 'playing' || token !== epoch) return;
+    if (index >= queue.length) { halt('Reading complete.'); return; }
+    const selected = voices.find(v => v.voiceURI === voiceChoice.value);
+    if (!selected) { halt('Choose a voice or use Download audio.'); return; }
+    const current = queue[index];
+    const u = new SpeechSynthesisUtterance(current.text);
+    utterance = u; u.voice = selected; u.lang = selected.lang;
+    u.rate = Number(rateChoice.value); u.pitch = 1; u.volume = 1;
+    status.textContent = `Reading verse ${current.number}`;
+    startTimer = setTimeout(() => {
+      if (token === epoch && state === 'playing' && utterance === u) halt('Voice did not start. Try another or use Download audio.');
+    }, 15000);
+    u.onstart = () => {
+      if (token === epoch && utterance === u && startTimer !== null) {
+        clearTimeout(startTimer); startTimer = null;
+      }
+    };
+    u.onend = () => {
+      if (token !== epoch || state !== 'playing' || utterance !== u) return;
+      clearTimers(); utterance = null;
+      const next = queue[++index];
+      nextTimer = setTimeout(() => speakNext(token), next && next.number !== current.number ? 240 : 90);
+    };
+    u.onerror = () => {
+      if (token === epoch && state === 'playing' && utterance === u) halt('Voice unavailable. Try another or use Download audio.');
+    };
+    try { synth.speak(u); }
+    catch (_) { halt('Voice unavailable. Use Download audio.'); }
+  }
+  function togglePlay() {
+    if (state === 'playing') {
+      cancelOwnSpeech(); state = 'paused'; status.textContent = `Paused at verse ${queue[index]?.number ?? ''}`; controls(); return;
+    }
+    // Restart the current phrase on resume: this also works on mobile engines
+    // that do not implement the native pause/resume methods consistently.
+    if (state === 'idle') index = 0;
+    state = 'playing'; controls(); speakNext(++epoch);
+  }
+  function stopPlay() { halt(''); }
+  play.addEventListener('click', togglePlay);
+  stop.addEventListener('click', stopPlay);
+  synth.addEventListener('voiceschanged', refreshVoices);
+  refreshVoices();
+  // Some browsers populate getVoices asynchronously without a timely event.
+  refreshTimer = setTimeout(() => { if (!voices.length) refreshVoices(); }, 900);
+  let disposed = false;
+  const observer = new MutationObserver(() => { if (!play.isConnected) dispose(); });
+  observer.observe(document.documentElement, {childList:true, subtree:true});
+  observer.observe(root, {childList:true, subtree:true});
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    cancelOwnSpeech(); state = 'idle'; clearTimeout(refreshTimer);
+    observer.disconnect();
+    window.removeEventListener('pagehide', dispose);
+    synth.removeEventListener('voiceschanged', refreshVoices);
+    play.removeEventListener('click', togglePlay); stop.removeEventListener('click', stopPlay);
+    if (window[playerKey] === dispose) delete window[playerKey];
+  }
+  window[playerKey] = dispose;
+  window.addEventListener('pagehide', dispose);
+  return dispose;
+}
+"""
+    device_player = st.components.v2.component("bible_device_voice", html=VOICE_HTML,
+        css=VOICE_CSS, js=VOICE_JS)
 
     def render_narration(reference, version, verses):
-        if not verses:
+        if not verses or not (text := narration_text(verses)):
             return
-        text = narration_text(verses)
-        if not text:
+        panel = st.expander("Listen to Scripture", expanded=False, icon=":material/headphones:",
+                            key="listen_panel", on_change="rerun")
+        if not panel.open:
             return
-        is_guest = _modules['session_runtime'].is_guest
-        guest = is_guest()
-        with st.expander("Listen to Scripture", expanded=False, icon=":material/headphones:"):
-            st.caption(f"{reference} · {version.upper()} · Computer-generated narration")
+        with panel:
+            mode = st.segmented_control("Audio mode", ["Listen", "Download audio"],
+                default="Listen", key="narration_mode", label_visibility="collapsed", required=True,
+                width="stretch", wrap=False)
+            if mode != "Download audio":
+                # Only public Scripture is passed to the browser. User-selected
+                # online voices are clearly identified in the voice list.
+                device_player(key="device_narration_" + audio_signature(reference, version, text, "device")[:16],
+                    data={"reference":reference, "version":version,
+                    "verses":[{"number":v["verse"], "text":v["text"].strip()} for v in verses if v.get("text", "").strip()]})
+                return
+
             kind, executable = engine()
             if not executable:
-                st.info("No local narrator is available. Windows needs its built-in desktop speech engine. Other systems can use ffmpeg with libflite.")
+                st.info("Downloadable audio is unavailable. Try Listen instead.")
                 st.session_state.pop("narration_audio", None)
                 return
-            st.caption("Uses an English computer voice on the app server; Scripture is not sent to an external speech provider. Biblical names may be pronounced imperfectly."
-                       if guest else "Uses a local English speech voice; no text is uploaded. The voice may pronounce Biblical names imperfectly.")
-            left, right = st.columns([3, 2], vertical_alignment="bottom")
-            speed = left.selectbox("Narration speed", list(SPEEDS), index=1, key="narration_speed")
-            numbers = right.checkbox("Read verse numbers", key="narration_numbers")
-            text = narration_text(verses, numbers)
-            if guest and len(text) > 6000:
-                st.info("For this public app, select a shorter passage (up to 6,000 characters) using Book & chapter → Jump to a reference, for example Psalms 119:1-25.")
+            speed = st.selectbox("Narration speed", list(SPEEDS), index=1, key="narration_speed")
+            if _modules['session_runtime'].is_guest() and len(text) > 6000:
+                st.info("Select a shorter passage of up to 6,000 characters using Book & chapter.")
                 st.session_state.pop("narration_audio", None)
                 return
             signature = audio_signature(reference, version, text, speed)
@@ -4441,23 +4632,21 @@ def _section_narration_ui(_modules, _asset_root):
             if previous and previous["signature"] != signature:
                 st.session_state.pop("narration_audio", None)
                 previous = None
-            if st.button("Generate narration" if not previous else "Regenerate narration",
+            if st.button("Generate audio" if not previous else "Regenerate audio",
                          key="narration_generate", icon=":material/play_circle:", type="primary", width="stretch"):
                 try:
                     with st.spinner("Preparing Scripture audio…"):
                         audio = synthesize(text, speed)
                     previous = {"signature": signature, "audio": audio}
                     st.session_state.narration_audio = previous
-                except (RuntimeError, ValueError) as error:
-                    st.warning(str(error))
+                except (RuntimeError, ValueError):
+                    st.warning("Audio could not be generated. Try a shorter passage or switch to Listen.")
             if previous:
                 st.audio(previous["audio"], format="audio/wav")
                 filename = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{reference}-{version}").strip("-") + ".wav"
                 st.download_button("Download narration", previous["audio"], file_name=filename,
                                    mime="audio/wav", key="narration_download", icon=":material/download:", width="stretch",
                                    on_click="ignore")
-            else:
-                st.caption("Generate audio, then use the player to play, pause or seek within the passage.")
 
     return SimpleNamespace(**{k: v for k,v in locals().items() if k not in ('_modules', '_asset_root')})
 
@@ -5458,7 +5647,45 @@ and non-UI parsing functions.
         }
         variables = ";".join(f"--{key}:{value}" for key, value in tokens.items())
         color_scheme = "dark" if st.session_state.theme in ("dark", "contrast") else "light"
-        st.html(f"<style>:root {{{variables}; color-scheme: {color_scheme};}}{prefs.stylesheet()}</style>")
+        review_css = """/* Review update: Testament tabs, audio-mode controls and unobstructed mobile dock. */
+.st-key-reader_testament [role="radiogroup"], .st-key-narration_mode [role="radiogroup"] {
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem!important;
+}
+.st-key-reader_testament {max-width:28rem;}
+.st-key-reader_testament button[role="radio"], .st-key-narration_mode button[role="radio"] {
+  color:var(--muted)!important;background:var(--paper)!important;border:1px solid var(--line)!important;
+  min-height:44px;min-width:0!important;max-width:100%;font-size:.85rem!important;white-space:normal;border-radius:.7rem!important;
+}
+.st-key-reader_testament button[role="radio"][aria-checked="true"],
+.st-key-narration_mode button[role="radio"][aria-checked="true"] {
+  background:var(--subtle)!important;color:var(--accent)!important;border-color:var(--accent)!important;font-weight:650!important;
+}
+@media (max-width: 850px) {
+  /* Streamlit Community Cloud places its own floating controls at the bottom
+     of the hosting page, outside our app iframe. Leave a dedicated clear strip
+     so those controls cannot intercept any of the six navigation buttons. */
+  [data-testid="stBottomBlockContainer"] {
+    padding-bottom:calc(64px + env(safe-area-inset-bottom, 0px))!important;
+    padding-top:4px!important;
+  }
+  .st-key-bottom_navigation_bar {padding:.28rem .35rem!important;gap:.3rem!important;}
+  .st-key-bottom_navigation_bar [data-testid="stBaseButton-secondary"] {min-height:44px!important;padding:.3rem!important;}
+  .st-key-nav_widget button[role="radio"] {min-height:46px!important;padding:.15rem 0!important;}
+  .st-key-nav_widget button[role="radio"] > div > span:first-child {gap:.07rem!important;}
+  .st-key-reader_testament {max-width:100%;}
+  .st-key-reader_testament button[role="radio"] {font-size:.83rem!important;}
+}
+@media (max-width: 360px) {
+  .st-key-nav_widget button[role="radio"] > div,
+  .st-key-nav_widget button[role="radio"] > div > span:first-child {
+    padding:0!important;width:100%!important;min-width:0!important;overflow:visible!important;
+  }
+  .st-key-nav_widget button[role="radio"] p {
+    font-size:.61rem!important;overflow:visible!important;text-overflow:clip!important;white-space:nowrap!important;
+  }
+}
+"""
+        st.html(f"<style>:root {{{variables}; color-scheme: {color_scheme};}}{prefs.stylesheet()}{review_css}</style>")
 
 
     def page_heading(title, description=None, kicker=None):
@@ -5499,7 +5726,8 @@ and non-UI parsing functions.
             persist_app_state()
             st.rerun()
         st.divider()
-        st.caption("Protect your notes and progress with local backups.")
+        st.caption("Guest data is temporary. Download a backup before leaving, and avoid sensitive personal information."
+                   if is_guest() else "Protect your notes and progress with local backups.")
         if st.button("Backups & recovery", key="settings_backups", icon=":material/backup:", width="stretch"):
             st.session_state.active_view = "🔖 Saved"
             st.session_state.saved_mode_pending = "Backups"
@@ -5608,6 +5836,8 @@ and non-UI parsing functions.
         note = st.text_area(
             "Personal note",
             value=mark.get("note") or "",
+            help="Guest notes are temporary and stored on the app server. Avoid sensitive information."
+                 if _modules['session_runtime'].is_guest() else None,
             placeholder="Write a note on this verse",
             key=f"note_{key}",
         )
@@ -5692,12 +5922,32 @@ and non-UI parsing functions.
         st.session_state.edit_verse = None
 
 
+    def switch_testament():
+        target = st.session_state.reader_testament
+        current = "Old Testament" if st.session_state.loc["book"] < OT_COUNT else "New Testament"
+        if target == current:
+            return
+        # Return to the last chapter visited in each Testament during this
+        # session. First visits begin at Genesis 1 or Matthew 1.
+        positions = st.session_state.get("testament_positions", {})
+        default_book = 0 if target == "Old Testament" else OT_COUNT
+        location = positions.get(target, {"book": default_book, "chapter": 1})
+        set_location(BOOKS[location["book"]][0], location["chapter"])
+
+
     def render_reader():
         book_index = st.session_state.loc["book"]
         book = BOOKS[book_index][0]
         chapter = st.session_state.loc["chapter"]
         testament = "Old Testament" if book_index < OT_COUNT else "New Testament"
-        page_heading(f"{book} {chapter}", f"Chapter {chapter} of {CHAPTERS[book]}", testament)
+        positions = st.session_state.get("testament_positions", {})
+        positions[testament] = dict(st.session_state.loc)
+        st.session_state.testament_positions = positions
+        st.session_state.reader_testament = testament
+        st.segmented_control("Testament", ["Old Testament", "New Testament"],
+            key="reader_testament", on_change=switch_testament, required=True,
+            label_visibility="collapsed", wrap=False, width="stretch")
+        page_heading(f"{book} {chapter}", f"Chapter {chapter} of {CHAPTERS[book]}")
 
         reader_version = st.session_state.get("reader_version", st.session_state.version)
         if reader_version not in VERSIONS:
@@ -6576,8 +6826,6 @@ and non-UI parsing functions.
             st.session_state.active_view = None
         render_theme()
         render_header()
-        if public:
-            st.caption("Guest session · Saved changes are temporary. Download a backup from Saved. Avoid adding sensitive personal information.")
         if st.session_state.pop("storage_migrated", False):
             st.success("Your existing Bible data was copied into permanent storage. Future updates will use it automatically.")
         nav = render_bottom_navigation()
@@ -6662,14 +6910,16 @@ def _build_runtime():
         raise
 
 
-@st.cache_resource(show_spinner="Preparing Bible study resources…")
-def _runtime():
+@st.cache_resource(show_spinner="Preparing Bible study resources…", max_entries=1)
+def _runtime(source_revision):
     return _build_runtime()
 
 
 def run():
     try:
-        runtime = _runtime()
+        with Path(__file__).open("rb") as source:
+            source_revision = hashlib.file_digest(source, "sha256").hexdigest()
+        runtime = _runtime(source_revision)
     except (OSError, RuntimeError, ValueError, zipfile.BadZipFile):
         st.error("Bible Study could not load its bundled resources. Verify that the original bible_data.zip is beside app.py.")
         return
